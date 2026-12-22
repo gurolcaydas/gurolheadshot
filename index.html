@@ -152,7 +152,13 @@ try {
     renderer.render(scene, camera);
   });
 
-  const { scene: model } = await new GLTFLoader().loadAsync(MODEL_URL, e => {
+  const loader = new GLTFLoader();
+  // Load textures as <img>, because a strict page policy can block fetch() on blob: URLs.
+  loader.register(parser => {
+    parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+    return { name: 'image-textures' };
+  });
+  const { scene: model } = await loader.loadAsync(MODEL_URL, e => {
     const mb = (e.loaded / 1048576).toFixed(1);
     status.textContent = `Model yükleniyor… ${mb} MB`;
   });
