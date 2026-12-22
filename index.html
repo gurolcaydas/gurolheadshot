@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gürol 3D</title>
+<meta name="claude:search" content="Etkileşimli 3D baş modeli görüntüleyici. Model sürüklenerek döndürülür, tekerlek, iki parmak veya düğmelerle yakınlaştırılıp uzaklaştırılır. Ön, çapraz, yan ve arka görünüm düğmeleri vardır. Stüdyo fonu üzerinde tam ekran 3D portre, büst, turntable.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d9d6d1,#242326);--glow:light-dark(#f3f1ee,#4a484c);--ink:light-dark(#29282c,#f1efec);--bar:light-dark(#29282c,#f1efec);--on:light-dark(#f7f5f2,#242326);--act:light-dark(#e3a583,#b5623c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;overflow:hidden;background:radial-gradient(circle at 50% 42%,var(--glow),var(--bg) 70%);color:var(--ink);font:16px/1.4 system-ui,sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline-offset:-4px}
+canvas:active{cursor:grabbing}
+h1{position:fixed;left:24px;top:18px;margin:0;font-size:32px;line-height:1.05;font-weight:650;letter-spacing:-.02em;pointer-events:none}
+#status{position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px;pointer-events:none}
+#status:empty{display:none}
+nav{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;flex-wrap:wrap;justify-content:center;gap:4px;padding:5px;border-radius:14px;background:var(--bar);width:max-content;max-width:calc(100vw - 24px)}
+button{min-width:44px;height:44px;padding:0 13px;border:0;border-radius:10px;background:none;color:var(--on);font:inherit;cursor:pointer}
+button:hover{background:color-mix(in srgb,var(--on) 16%,transparent)}
+button[aria-pressed=true]{background:var(--act);color:light-dark(#29282c,#fff)}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+@media(max-width:480px){nav{gap:0}button{min-width:40px;padding:0 9px;font-size:15px}}
+</style>
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js"}}</script>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D model. Sürükleyerek veya ok tuşlarıyla döndür, tekerlek ya da artı ve eksi tuşlarıyla yakınlaştır."></canvas>
+<h1>Gürol</h1>
+<div id="status" role="status">Model yükleniyor…</div>
+<nav aria-label="Görünüm">
+<button data-yaw="0">Ön</button>
+<button data-yaw="40">Çapraz</button>
+<button data-yaw="90">Yan</button>
+<button data-yaw="180">Arka</button>
+<button id="out" aria-label="Uzaklaştır">−</button>
+<button id="in" aria-label="Yakınlaştır">+</button>
+<button id="spin" aria-pressed="false">Döndür</button>
+</nav>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from './vendor/three/OrbitControls.js';
+import { GLTFLoader } from './vendor/three/GLTFLoader.js';
+import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
+
+const MODEL_URL = './models/gurol.glb';
+const MODEL_YAW = 0; // degrees that turn the model's face towards +Z
+
+const $ = id => document.getElementById(id);
+const canvas = $('view'), status = $('status'), spin = $('spin');
+
+try {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.toneMapping = THREE.NeutralToneMapping;
+
+  const scene = new THREE.Scene();
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.75;
+  const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 50);
+  const key = new THREE.DirectionalLight(0xffffff, 1.2);
+  key.position.set(-1.5, 1.5, 2.5);
+  camera.add(key); // light travels with the viewer, so every side is lit
+  scene.add(camera);
+
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.enablePan = false;
+  controls.autoRotateSpeed = 4;
+  controls.minPolarAngle = 0.35;
+  controls.maxPolarAngle = 2.3;
+
+  const goal = new THREE.Spherical(), now = new THREE.Spherical(), offset = new THREE.Vector3();
+  let moving = false, home = 5;
+
+  const read = () => now.setFromVector3(offset.copy(camera.position).sub(controls.target));
+  const place = () => camera.position.copy(controls.target).add(offset.setFromSpherical(now));
+  const setSpin = on => { controls.autoRotate = on; spin.setAttribute('aria-pressed', on); };
+
+  // Eases the camera to a yaw (degrees), pitch and distance; omitted values stay as they are.
+  function go({ yaw, pitch, dist }) {
+    if (!moving) goal.copy(read());
+    if (yaw !== undefined) {
+      const turn = 2 * Math.PI, want = THREE.MathUtils.degToRad(yaw), from = read().theta;
+      goal.theta = want + turn * Math.round((from - want) / turn);
+    }
+    if (pitch !== undefined) goal.phi = pitch;
+    if (dist !== undefined) goal.radius = dist;
+    goal.phi = THREE.MathUtils.clamp(goal.phi, controls.minPolarAngle, controls.maxPolarAngle);
+    goal.radius = THREE.MathUtils.clamp(goal.radius, controls.minDistance, controls.maxDistance);
+    moving = true;
+  }
+  const zoom = k => go({ dist: (moving ? goal.radius : read().radius) * k });
+  const turn = (dx, dy) => {
+    const s = moving ? goal : read();
+    go({ yaw: THREE.MathUtils.radToDeg(s.theta) + dx, pitch: s.phi + dy });
+  };
+
+  document.querySelectorAll('[data-yaw]').forEach(b => b.addEventListener('click', () => {
+    setSpin(false);
+    go({ yaw: +b.dataset.yaw, pitch: 1.5, dist: home });
+  }));
+  $('in').addEventListener('click', () => zoom(0.75));
+  $('out').addEventListener('click', () => zoom(1 / 0.75));
+  spin.addEventListener('click', () => { moving = false; setSpin(!controls.autoRotate); });
+  controls.addEventListener('start', () => { moving = false; setSpin(false); });
+  canvas.addEventListener('wheel', () => { moving = false; }, { passive: true });
+  canvas.addEventListener('keydown', e => {
+    const act = {
+      ArrowLeft: () => turn(-15, 0), ArrowRight: () => turn(15, 0),
+      ArrowUp: () => turn(0, -0.15), ArrowDown: () => turn(0, 0.15),
+      '+': () => zoom(0.85), '=': () => zoom(0.85), '-': () => zoom(1 / 0.85)
+    }[e.key];
+    if (act) { e.preventDefault(); setSpin(false); act(); }
+  });
+
+  function resize() {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    // The model is 2 units tall; keep it framed on tall phones as well.
+    home = 5.4 * Math.max(1, 0.82 / camera.aspect);
+    controls.minDistance = 1.6;
+    controls.maxDistance = home * 2;
+    camera.setViewOffset(innerWidth, innerHeight, 0, 30, innerWidth, innerHeight);
+    camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize);
+  resize();
+  camera.position.set(0, 0.2, home);
+
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const clock = new THREE.Clock();
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(clock.getDelta(), 0.1);
+    if (moving) {
+      read();
+      const k = calm ? 1 : 1 - Math.exp(-7 * dt);
+      now.theta += (goal.theta - now.theta) * k;
+      now.phi += (goal.phi - now.phi) * k;
+      now.radius += (goal.radius - now.radius) * k;
+      place();
+      if (Math.abs(goal.theta - now.theta) + Math.abs(goal.phi - now.phi) + Math.abs(goal.radius - now.radius) < 0.002) moving = false;
+    }
+    // Aim at the whole bust from afar and at the face up close.
+    const near = THREE.MathUtils.clamp((home - read().radius) / (home - controls.minDistance), 0, 1);
+    const lift = 0.42 * near - controls.target.y;
+    controls.target.y += lift;
+    camera.position.y += lift;
+    controls.update(dt);
+    renderer.render(scene, camera);
+  });
+
+  const { scene: model } = await new GLTFLoader().loadAsync(MODEL_URL, e => {
+    const mb = (e.loaded / 1048576).toFixed(1);
+    status.textContent = `Model yükleniyor… ${mb} MB`;
+  });
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+  model.position.sub(mid);
+  const pivot = new THREE.Group();
+  pivot.add(model);
+  pivot.scale.setScalar(2 / size.y);
+  pivot.rotation.y = THREE.MathUtils.degToRad(MODEL_YAW);
+  model.traverse(o => {
+    if (o.isMesh && o.material.map) o.material.map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  });
+  scene.add(pivot);
+  status.textContent = '';
+  document.documentElement.dataset.ready = '1';
+} catch (e) {
+  console.error(e);
+  status.textContent = 'Model açılamadı. Sayfayı yenilemeyi dene.';
+}
+</script>
+</body>
+</html>
